@@ -1,6 +1,9 @@
-/* iOS 14.0 beta 2 port. Validated against supplied mini4/6S 18A5319i inputs. */
+/* iOS 14.0 beta 2 and final mini4 PMU/GPIO adaptation.
+ * Discovery uses segment names and guarded byte signatures, not kernel offsets
+ * or UUID values/presence. Final-build variants preserve native relocations.
+ */
 #define _POSIX_C_SOURCE 200809L
-/* Experimental D2186 GPIO adaptation for the mini4 iOS 14.0 beta 2 kernel.
+/* Experimental D2186 GPIO adaptation for the mini4 iOS 14.0 kernel.
  * Usage: ./pmuhax2 [-n] [-v] [-B] input-kernel output-kernel
  * -B is the default: preserve native deadlines, and undo pmuhax patch [3].
  * Uses exact whole-function signatures; rejects unsupported code changes.
@@ -550,14 +553,12 @@ static struct range info,text,code;
 static int verbose;
 static void parse(void) {
     if (len<32 || r32(0)!=0xfeedfacf || r32(4)!=0x100000c || r32(12)!=2) die("expected ARM64 Mach-O kernel");
-    size_t end=32+(uint64_t)r32(20),p=32; unsigned uuid=0;
+    size_t end=32+(uint64_t)r32(20),p=32;
     if (end>len) die("load commands out of bounds");
     for (uint32_t i=0;i<r32(16);i++) {
         if (p>end || end-p<8) die("truncated load commands");
         uint32_t c=r32(p),n=r32(p+4); if (n<8 || n>end-p) die("invalid load command");
-        if (c==27) {
-            if (n!=24 || uuid++) die("invalid or duplicate UUID command");
-        } else if (c==25) {
+        if (c==25) {
             if (n<72) die("truncated segment");
             uint64_t f=r64(p+40),s=r64(p+48);
             if (f>len || s>len-f) die("segment exceeds input");
@@ -569,7 +570,7 @@ static void parse(void) {
         }
         p+=n;
     }
-    if (p!=end || uuid!=1 || !info.n || !text.n || !code.n) die("required kernel metadata missing");
+    if (p!=end || !info.n || !text.n || !code.n) die("required kernel segments missing");
 }
 static size_t count(struct range r,const uint8_t *s,size_t n,size_t *at) {
     size_t hits=0; if (n>r.n) return 0;
@@ -586,6 +587,44 @@ struct write_variant {
 };
 enum { WRITE_VARIANT_COUNT=4 };
 static struct write_variant write_variants[WRITE_VARIANT_COUNT];
+/* Audited final 14.0 variants. Only relocation words differ from beta 2.
+ * Positions below are within whole-function signatures, never file addresses.
+ * Apply every relocation to BOTH states so repair retains the input's calls
+ * and diagnostic-string references. Runtime has no donor-kernel dependency.
+ */
+static uint8_t direction_final_old[sizeof(gpio_direction_140_old)],
+               direction_final_new[sizeof(gpio_direction_140_new)],
+               write_final_old[sizeof(gpio_write_140_old)],
+               write_final_new[sizeof(gpio_write_140_new)],
+               timing0_final_bad[sizeof(timing0_140_bad)],
+               timing0_final_native[sizeof(timing0_140_native)],
+               timing1_final_bad[sizeof(timing1_140_bad)],
+               timing1_final_native[sizeof(timing1_140_native)];
+static void variant_word(uint8_t *a,uint8_t *b,size_t p,uint32_t w) {
+    for (unsigned i=0;i<4;i++) a[p+i]=b[p+i]=(uint8_t)(w>>(8*i));
+}
+static void init_final_variants(void) {
+#define COPY_PAIR(dst,src) \
+    memcpy(dst##_old,src##_old,sizeof(dst##_old)); \
+    memcpy(dst##_new,src##_new,sizeof(dst##_new))
+    COPY_PAIR(direction_final,gpio_direction_140);
+    COPY_PAIR(write_final,gpio_write_140);
+#undef COPY_PAIR
+    variant_word(direction_final_old,direction_final_new,0x48,0x9400131b);
+    variant_word(direction_final_old,direction_final_new,0x110,0x940012ec);
+    const size_t positions[]={0x58,0xd8,0xdc,0xe0,0x110,0x114,0x118,0x140};
+    const uint32_t words[]={0x940012cb,0x90ff8060,0x91125c00,0x940012af,
+                            0x90ff8060,0x91134800,0x940012a1,0x94001294};
+    for (size_t i=0;i<sizeof(positions)/sizeof(positions[0]);i++)
+        variant_word(write_final_old,write_final_new,positions[i],words[i]);
+    memcpy(timing0_final_bad,timing0_140_bad,sizeof(timing0_final_bad));
+    memcpy(timing0_final_native,timing0_140_native,sizeof(timing0_final_native));
+    memcpy(timing1_final_bad,timing1_140_bad,sizeof(timing1_final_bad));
+    memcpy(timing1_final_native,timing1_140_native,sizeof(timing1_final_native));
+    variant_word(timing0_final_bad,timing0_final_native,0x14,0x9400197b);
+    variant_word(timing1_final_bad,timing1_final_native,0,0x94001955);
+    variant_word(timing1_final_bad,timing1_final_native,0x14,0x94001959);
+}
 static void init_variants(void) {
     const size_t positions[]={0xd8,0xdc,0x110,0x114};
     const uint32_t words[WRITE_VARIANT_COUNT][4]={
@@ -619,6 +658,10 @@ static void assess(struct patch *p) {
         }
     }
     const struct { const uint8_t *family,*before,*after;size_t n; } modern[]={
+        {gpio_direction_old,direction_final_old,direction_final_new,sizeof(direction_final_old)},
+        {gpio_write_old,write_final_old,write_final_new,sizeof(write_final_old)},
+        {timing0_bad,timing0_final_bad,timing0_final_native,sizeof(timing0_final_bad)},
+        {timing1_bad,timing1_final_bad,timing1_final_native,sizeof(timing1_final_bad)},
         {gpio_direction_old,gpio_direction_140_old,gpio_direction_140_new,sizeof(gpio_direction_140_old)},
         {gpio_write_old,gpio_write_140_old,gpio_write_140_new,sizeof(gpio_write_140_old)},
         {timing0_bad,timing0_140_bad,timing0_140_native,sizeof(timing0_140_bad)},
@@ -695,6 +738,7 @@ int main(int argc,char **argv) {
      * function must exactly match either the supported original or our repair.
      * Existing calls, object fields, branches and ABI offsets stay in place. */
     init_variants();
+    init_final_variants();
     for (size_t j=0;j<np;j++) assess(&patches[j]);
     for (size_t j=0;j<np;j++) {
         struct patch *p=&patches[j];
