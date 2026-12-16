@@ -1,8 +1,11 @@
-/* iOS 14.0 beta 2 port. Validated against supplied mini4/6S 18A5319i inputs. */
+/* iOS 14.0 beta 2 and Azul 18A373 final layout support.
+ * Segment/section discovery and guarded code/import checks; no fixed file
+ * offsets, fixed virtual addresses, or UUID checks.
+ */
 #define _POSIX_C_SOURCE 200809L
 /* Experimental N102-only bluetoothd platform compatibility patch.
  * Usage: ./bluetoothdhax-iOS14 input-bluetoothd output-bluetoothd
- * Adds N102 to the existing iOS 14 beta 2 BCM_43452 (profile 9) MG device list.
+ * Adds N102 to the existing iOS 14 BCM_43452 (profile 9) MG device list.
  * This does NOT restore the removed BCM_4345 implementation or prove hardware
  * compatibility. Re-sign the output with the original entitlements before use.
  */
@@ -135,13 +138,19 @@ int main(int argc,char **argv) {
         size_t base=fileoff(sec->vm,(size_t)sec->size);
         for (size_t i=12;i+32<=sec->size;i+=4) {
             size_t p=base+i;uint32_t w=rd32(p);
-            /* Azul 18A5319i: three MG hashes, unified 0x330-byte object,
-             * BCM_43452 selector 9 (verified via chipset-name switch). */
-            int known_layout=rd32(p+16)==0x52806600 && rd32(p+28)==0x52800121;
-            if (rd32(p-12)!=0xd10243a8 || rd32(p-8)!=0xd101c3b3 || rd32(p-4)!=0xf90003f3 ||
-                (w!=0xa900ffe8 && (w&0xfc000000)!=0x14000000) || rd32(p+4)!=0xd10143a0 ||
+            /* Both layouts pass one fixed MG hash and two variadic hashes.
+             * Final moved the local hashes and grew the native object by 8.
+             * These positions are within a scanned signature, not file offsets.
+             * Profile 9 is BCM_43452 in each audited chipset-name switch.
+             */
+            int beta_layout=rd32(p-12)==0xd10243a8 && rd32(p-8)==0xd101c3b3 &&
+                            rd32(p+4)==0xd10143a0 && rd32(p+16)==0x52806600;
+            int final_layout=rd32(p-12)==0xd10283a8 && rd32(p-8)==0xd10203b3 &&
+                             rd32(p+4)==0xd10183a0 && rd32(p+16)==0x52806700;
+            if ((!beta_layout && !final_layout) || rd32(p-4)!=0xf90003f3 ||
+                (w!=0xa900ffe8 && (w&0xfc000000)!=0x14000000) ||
                 (rd32(p+8)&0xfc000000)!=0x94000000 || (rd32(p+12)&0xff00001f)!=0x34000000 ||
-                !known_layout || (rd32(p+20)&0xfc000000)!=0x94000000 ||
+                rd32(p+28)!=0x52800121 || (rd32(p+20)&0xfc000000)!=0x94000000 ||
                 rd32(p+24)!=0xaa0003f3) continue;
             uint64_t pc=text_vm+p-text_off;
             if (!imported(branch_target(rd32(p+8),pc+8),"_MGIsDeviceOneOfType")) fail("device-list call is not the expected MobileGestalt import");
