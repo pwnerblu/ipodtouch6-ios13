@@ -1,5 +1,5 @@
 /*
- * RTBuddy v11 -> legacy v10 management protocol, for a raw ARM64 Mach-O.
+ * RTBuddy v11 -> legacy v10 management protocol, for raw ARM64 iOS 14.0/14.1.
  * Build: cc -std=c11 -O2 -Wall -Wextra -Werror rtbridge.c -o rtbridge
  * Usage: ./rtbridge input.raw output.raw
  *
@@ -235,7 +235,17 @@ static uint64_t memory_diagnostic(uint64_t debug) {
     if(u32(c)!=0xd10103ff || u32(c+4)!=0xa9037bfd ||
        u32(c+8)!=0x9100c3fd || u32(c+12)!=0xf9406000 ||
        u32(c+16)!=0xb5000080 || u32(c+56)!=0xf90013e9 ||
-       u32(c+60)!=0x52812a09) die("unexpected failed-map panic layout");
+       (u32(c+60)&0xffe0001fu)!=0x52800009u)
+        die("unexpected failed-map panic layout");
+    /* W9 holds a diagnostic source line, not protocol data. It changes from
+     * 2384 to 2394 in 14.1; validate its MOV form and the referenced assertion
+     * instead of treating a source-line number as a build identity check.
+     */
+    uint64_t assertion=offset(pair_address(c+48,9),7,0);
+    uint64_t function=offset(pair_address(c+72,11),22,0);
+    if(memcmp(data+assertion,"buffer",7) ||
+       memcmp(data+function,"slaveMemoryFromIOPPhys",22))
+        die("unexpected failed-map assertion context");
     uint64_t fmt=pair_address(c+64,10), f=offset(fmt,sizeof(oldtext),0);
     if(memcmp(data+f,oldtext,sizeof(oldtext)) || sizeof(newtext)>sizeof(oldtext))
         die("unexpected failed-map diagnostic string");
