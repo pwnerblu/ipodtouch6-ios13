@@ -1,12 +1,16 @@
 #define _POSIX_C_SOURCE 200809L
-/* restoredpatcher-iOS14.c -- supplied iOS 14.0 beta 2 restored_external.
+/* restoredpatcher-iOS14.c -- iOS 14.0 (final, beta, GM) restored_external patcher.
  * cc -std=c11 -O2 -Wall -Wextra -Werror restoredpatcher-iOS14.c -o restoredpatcher-iOS14
  * Usage: restoredpatcher-iOS14 [input restored] [output restored]
- * Skip SSV root-hash installation/host requests and system-volume sealing.
- * Exact build UUID, complete target bodies, and caller signatures are guarded.
- * Returns success at entry BEFORE stack setup, host I/O or filesystem changes.
- * File size/layout and unrelated restore stages are preserved.
- * Re-sign output with the input's entitlements before using in a restore ramdisk.
+ *
+ * Skip SSV root-hash installation and system-volume sealing. Target functions are
+ * identified by the CFString error messages they reference ("failed to install
+ * root hash", "failed to seal system volume.") -- no fixed offsets, no UUID check,
+ * no hardcoded function bodies. Both target functions must be located before any
+ * bytes are modified. Each is patched by overwriting its first two instructions
+ * with `mov w0, #0; ret`, matching the beta-2 bypass semantics (callers check W0
+ * for errno-style errors, not booleans). File size/layout is preserved.
+ * Re-sign output with the input's entitlements before use in a restore ramdisk.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -18,221 +22,275 @@
 
 static unsigned char *data;
 static size_t length;
-static void fail(const char *why) { fprintf(stderr,"restoredpatcher-iOS14: %s\n",why);exit(1); }
-static uint32_t rd32(size_t p) {
-    if (p>length || length-p<4) fail("truncated 32-bit field");
-    return (uint32_t)data[p]|(uint32_t)data[p+1]<<8|(uint32_t)data[p+2]<<16|(uint32_t)data[p+3]<<24;
-}
-static uint64_t rd64(size_t p) { return rd32(p)|(uint64_t)rd32(p+4)<<32; }
-static int span(size_t p,size_t n) { return p<=length && n<=length-p; }
-static const unsigned char expected_uuid[16]={0xce,0x6b,0xe6,0x82,0x10,0x4d,0x31,0x54,0x94,0x25,0x2a,0x91,0x08,0xd2,0x03,0x07};
-/* mov w0, #0; ret -- both callers check W0 for an error, not boolean success. */
-static const unsigned char success[8]={0x00,0x00,0x80,0x52,0xc0,0x03,0x5f,0xd6};
-static const unsigned char install_original[] = {
-    0xfc,0x6f,0xbc,0xa9,0xf6,0x57,0x01,0xa9,0xf4,0x4f,0x02,0xa9,
-    0xfd,0x7b,0x03,0xa9,0xfd,0xc3,0x00,0x91,0xff,0xc3,0x20,0xd1,
-    0xf4,0x03,0x01,0xaa,0xf3,0x03,0x00,0xaa,0x1f,0x20,0x03,0xd5,
-    0x28,0x2d,0x38,0x58,0x08,0x01,0x40,0xf9,0xa8,0x83,0x1c,0xf8,
-    0x96,0x84,0x24,0x30,0x1f,0x20,0x03,0xd5,0xf6,0x03,0x00,0xf9,
-    0x60,0x56,0x23,0x70,0x1f,0x20,0x03,0xd5,0x19,0xae,0xff,0x97,
-    0xe0,0xa3,0x10,0x91,0x01,0x80,0x80,0x52,0xa0,0xf6,0x00,0x94,
-    0x61,0x11,0x3d,0x10,0x1f,0x20,0x03,0xd5,0xe0,0x03,0x14,0xaa,
-    0x22,0x00,0x80,0x52,0xd8,0xc8,0xff,0x97,0x60,0x06,0x00,0x34,
-    0xe1,0x95,0x29,0x50,0x1f,0x20,0x03,0xd5,0xf5,0xa3,0x10,0x91,
-    0xe2,0xa3,0x10,0x91,0xe0,0x03,0x14,0xaa,0x0c,0xfe,0xff,0x97,
-    0x00,0x06,0x00,0x34,0xf5,0x03,0x00,0xf9,0x02,0x1f,0x2a,0x10,
-    0x1f,0x20,0x03,0xd5,0xe0,0xa3,0x00,0x91,0x01,0x80,0x80,0x52,
-    0xbe,0xf8,0x00,0x94,0x1f,0x20,0x03,0xd5,0xa1,0xcf,0x38,0x58,
-    0xe0,0x03,0x13,0xaa,0x02,0x00,0x80,0x52,0x03,0x00,0x80,0xd2,
-    0xd3,0xd3,0xff,0x97,0xe0,0x03,0x13,0xaa,0x6c,0xc5,0xff,0x97,
-    0xe0,0x06,0x00,0xb4,0xf3,0x03,0x00,0xaa,0xc1,0xf3,0x00,0x94,
-    0xe3,0x03,0x00,0xaa,0x81,0x0e,0x3d,0x10,0x1f,0x20,0x03,0xd5,
-    0xe0,0x03,0x13,0xaa,0x02,0x00,0x80,0xd2,0x20,0xc9,0xff,0x97,
-    0x80,0x06,0x00,0xb4,0xf4,0x03,0x00,0xaa,0x06,0xf4,0x00,0x94,
-    0xf5,0x03,0x00,0xaa,0xb6,0xf3,0x00,0x94,0xbf,0x02,0x00,0xeb,
-    0x41,0x06,0x00,0x54,0xe8,0xa3,0x00,0x91,0xf6,0x23,0x00,0xa9,
-    0xc0,0x02,0x2a,0x30,0x1f,0x20,0x03,0xd5,0xe6,0xad,0xff,0x97,
-    0xe1,0xa3,0x00,0x91,0xe0,0x03,0x14,0xaa,0x49,0x2e,0x00,0x94,
-    0xf4,0x03,0x00,0xaa,0xc0,0x05,0x00,0x35,0xe0,0x03,0x13,0xaa,
-    0x23,0xf4,0x00,0x94,0x0e,0x00,0x00,0x14,0xf6,0x03,0x00,0xf9,
-    0x40,0x17,0x2a,0x70,0x1f,0x20,0x03,0xd5,0x08,0x00,0x00,0x14,
-    0x1e,0xf6,0x00,0x94,0x00,0x00,0x40,0xb9,0xad,0xf8,0x00,0x94,
-    0xe0,0x5b,0x01,0xa9,0xf6,0x57,0x00,0xa9,0x60,0xfd,0x29,0x70,
-    0x1f,0x20,0x03,0xd5,0xd2,0xad,0xff,0x97,0x14,0x00,0x80,0x52,
-    0xa8,0x83,0x5c,0xf8,0x1f,0x20,0x03,0xd5,0xc9,0x22,0x38,0x58,
-    0x29,0x01,0x40,0xf9,0x3f,0x01,0x08,0xeb,0xa1,0x03,0x00,0x54,
-    0xe0,0x03,0x14,0xaa,0xff,0xc3,0x20,0x91,0xfd,0x7b,0x43,0xa9,
-    0xf4,0x4f,0x42,0xa9,0xf6,0x57,0x41,0xa9,0xfc,0x6f,0xc4,0xa8,
-    0xc0,0x03,0x5f,0xd6,0xf6,0x03,0x00,0xf9,0xe0,0x16,0x2a,0x50,
-    0x1f,0x20,0x03,0xd5,0xc0,0xad,0xff,0x97,0x14,0x00,0x80,0x12,
-    0xee,0xff,0xff,0x17,0xf6,0x03,0x00,0xf9,0x40,0x18,0x2a,0x50,
-    0x1f,0x20,0x03,0xd5,0x04,0x00,0x00,0x14,0xf6,0x03,0x00,0xf9,
-    0x40,0x19,0x2a,0x30,0x1f,0x20,0x03,0xd5,0xb6,0xad,0xff,0x97,
-    0x14,0x00,0x80,0x12,0xd4,0xff,0xff,0x17,0xf6,0x53,0x00,0xa9,
-    0x40,0x1a,0x2a,0x10,0x1f,0x20,0x03,0xd5,0xb0,0xad,0xff,0x97,
-    0xcf,0xff,0xff,0x17,0xfc,0xf5,0x00,0x94,
-};
-static const unsigned char seal_original[] = {
-    0xfa,0x67,0xbb,0xa9,0xf8,0x5f,0x01,0xa9,0xf6,0x57,0x02,0xa9,
-    0xf4,0x4f,0x03,0xa9,0xfd,0x7b,0x04,0xa9,0xfd,0x03,0x01,0x91,
-    0xf5,0x03,0x02,0xaa,0xf6,0x03,0x01,0xaa,0xf7,0x03,0x00,0xaa,
-    0x61,0xb9,0x3a,0x10,0x1f,0x20,0x03,0xd5,0xe0,0x03,0x16,0xaa,
-    0x22,0x00,0x80,0x52,0x88,0xb4,0xff,0x97,0xf3,0x03,0x00,0xaa,
-    0xa1,0x86,0x3a,0x10,0x1f,0x20,0x03,0xd5,0xe0,0x03,0x16,0xaa,
-    0x22,0x00,0x80,0x52,0x82,0xb4,0xff,0x97,0xf4,0x03,0x00,0xaa,
-    0xf3,0x02,0x00,0x34,0x54,0x05,0x00,0x34,0x1f,0x20,0x03,0xd5,
-    0x81,0x46,0x36,0x58,0xe0,0x03,0x17,0xaa,0x02,0x00,0x80,0x52,
-    0x03,0x00,0x80,0xd2,0x88,0xbf,0xff,0x97,0xf9,0x03,0x00,0xaa,
-    0x60,0x03,0x00,0x35,0xe0,0x03,0x17,0xaa,0x1f,0xb1,0xff,0x97,
-    0xa0,0x0b,0x00,0xb4,0xf8,0x03,0x00,0xaa,0x21,0xb7,0x3a,0x10,
-    0x1f,0x20,0x03,0xd5,0x99,0xdf,0x00,0x94,0xc0,0x0d,0x00,0xb4,
-    0xee,0xdf,0x00,0x94,0xf3,0x03,0x00,0xaa,0xe0,0x03,0x18,0xaa,
-    0xe8,0xdf,0x00,0x94,0x54,0x00,0x00,0x14,0xe0,0xd2,0x28,0x50,
-    0x1f,0x20,0x03,0xd5,0xa0,0x99,0xff,0x97,0x19,0x00,0x80,0x52,
-    0x13,0x00,0x80,0xd2,0x18,0x00,0x80,0xd2,0x94,0x06,0x00,0x34,
-    0x73,0x00,0x00,0xb4,0xe0,0x03,0x13,0xaa,0xdd,0xdf,0x00,0x94,
-    0x78,0x00,0x00,0xb4,0xe0,0x03,0x18,0xaa,0xda,0xdf,0x00,0x94,
-    0xe0,0x03,0x19,0xaa,0xfd,0x7b,0x44,0xa9,0xf4,0x4f,0x43,0xa9,
-    0xf6,0x57,0x42,0xa9,0xf8,0x5f,0x41,0xa9,0xfa,0x67,0xc5,0xa8,
-    0xc0,0x03,0x5f,0xd6,0x00,0xc5,0x28,0x50,0x1f,0x20,0x03,0xd5,
-    0x8c,0x99,0xff,0x97,0x13,0x00,0x80,0xd2,0x18,0x00,0x80,0xd2,
-    0x19,0x00,0x80,0xd2,0xe0,0x03,0x17,0xaa,0xe1,0x03,0x16,0xaa,
-    0x6d,0xd9,0xff,0x97,0xe8,0xc4,0x28,0x30,0x1f,0x20,0x03,0xd5,
-    0x69,0xc6,0x28,0x30,0x1f,0x20,0x03,0xd5,0x1f,0x00,0x00,0x71,
-    0x20,0x01,0x88,0x9a,0x7f,0x99,0xff,0x97,0x60,0xab,0x21,0x30,
-    0x1f,0x20,0x03,0xd5,0x65,0x11,0x00,0x94,0x48,0xc8,0x28,0x30,
-    0x1f,0x20,0x03,0xd5,0x09,0xca,0x28,0x10,0x1f,0x20,0x03,0xd5,
-    0x1f,0x00,0x00,0x71,0x20,0x01,0x88,0x9a,0x75,0x99,0xff,0x97,
-    0x1f,0x03,0x00,0xf1,0xe3,0x07,0x9f,0x1a,0x40,0x40,0x43,0x10,
-    0x1f,0x20,0x03,0xd5,0xe1,0x03,0x19,0xaa,0xe2,0x03,0x18,0xaa,
-    0xe4,0x03,0x15,0xaa,0x5f,0x45,0x00,0x94,0x80,0x01,0x00,0x34,
-    0xf9,0x03,0x00,0xaa,0x13,0xfa,0xff,0xb5,0xd1,0xff,0xff,0x17,
-    0xc0,0x48,0x3a,0x10,0x1f,0x20,0x03,0xd5,0x81,0x47,0x3a,0x10,
-    0x1f,0x20,0x03,0xd5,0x02,0x00,0x80,0xd2,0x27,0x67,0x00,0x94,
-    0x13,0xf9,0xff,0xb5,0xc9,0xff,0xff,0x17,0x21,0x00,0x80,0x52,
-    0xa3,0xc2,0xff,0x97,0xf9,0x03,0x00,0xaa,0xa0,0xc7,0x28,0x50,
-    0x1f,0x20,0x03,0xd5,0x5b,0x99,0xff,0x97,0xe0,0xa6,0x21,0x30,
-    0x1f,0x20,0x03,0xd5,0xd5,0xac,0xff,0x97,0x60,0xf7,0xff,0x34,
-    0xa0,0xc7,0x28,0x70,0x1f,0x20,0x03,0xd5,0x54,0x99,0xff,0x97,
-    0x19,0x00,0x80,0x12,0x13,0xf7,0xff,0xb5,0xb9,0xff,0xff,0x17,
-    0x13,0x00,0x80,0xd2,0x20,0x79,0x21,0x10,0x1f,0x20,0x03,0xd5,
-    0x41,0xbb,0x28,0x10,0x1f,0x20,0x03,0xd5,0xe2,0x03,0x13,0xaa,
-    0x23,0x00,0x80,0x52,0x04,0x00,0x80,0x52,0xe5,0x03,0x15,0xaa,
-    0x4a,0x43,0x00,0x94,0x00,0x01,0x00,0x35,0x1f,0x20,0x03,0xd5,
-    0x01,0x38,0x36,0x58,0xe0,0x03,0x17,0xaa,0x02,0x00,0x80,0x52,
-    0x03,0x00,0x80,0xd2,0x16,0xbf,0xff,0x97,0x40,0x01,0x00,0x34,
-    0xf9,0x03,0x00,0xaa,0x18,0x00,0x80,0xd2,0x53,0xf4,0xff,0xb5,
-    0xa3,0xff,0xff,0x17,0xe0,0xb7,0x28,0x30,0x1f,0x20,0x03,0xd5,
-    0x38,0x99,0xff,0x97,0x19,0x00,0x80,0x12,0xa1,0xff,0xff,0x17,
-    0xe0,0x03,0x17,0xaa,0xa5,0xb0,0xff,0x97,0x60,0x01,0x00,0xb4,
-    0xf9,0x03,0x00,0xaa,0xe1,0x75,0x3a,0x10,0x1f,0x20,0x03,0xd5,
-    0x1f,0xdf,0x00,0x94,0x40,0x01,0x00,0xb4,0x74,0xdf,0x00,0x94,
-    0xf8,0x03,0x00,0xaa,0xe0,0x03,0x19,0xaa,0x6e,0xdf,0x00,0x94,
-    0x02,0x00,0x00,0x14,0x18,0x00,0x80,0xd2,0x99,0xb6,0x28,0x10,
-    0x1f,0x20,0x03,0xd5,0x9d,0xff,0xff,0x17,0xc0,0xb6,0x28,0x50,
-    0x1f,0x20,0x03,0xd5,0x22,0x99,0xff,0x97,0x18,0x00,0x80,0xd2,
-    0xcd,0xff,0xff,0x17,
-};
-static const unsigned char install_caller[] = {
-    0xc7,0x60,0x00,0x94,0x68,0x12,0x40,0xf9,0x08,0x05,0x40,0xf9,
-    0x00,0x19,0x00,0xb9,0x68,0x12,0x40,0xf9,0x08,0x05,0x40,0xf9,
-    0x09,0x19,0x40,0xb9,0x29,0x02,0x00,0x34,
-};
-static const unsigned char seal_caller[] = {
-    0x23,0x6f,0x00,0x94,0x68,0x16,0x40,0xf9,0x08,0x05,0x40,0xf9,
-    0x00,0x19,0x00,0xb9,0x68,0x16,0x40,0xf9,0x08,0x05,0x40,0xf9,
-    0x09,0x19,0x40,0xb9,0xa9,0x02,0x00,0x34,
-};
 
-struct patch { const char *name;size_t offset,size;const unsigned char *original;int changed; };
-static struct patch patches[]={
-    {"install_root_hash / SystemImageRootHash host request",0x2bad8,sizeof(install_original),install_original,0},
-    {"system-volume seal / secondary root-hash host request",0x30c48,sizeof(seal_original),seal_original,0}
-};
-static void parse(void) {
-    if (length<32 || rd32(0)!=0xfeedfacf || rd32(4)!=0x0100000c || rd32(12)!=2)
-        fail("expected thin little-endian ARM64 Mach-O executable");
-    size_t end=32+(uint64_t)rd32(20),p=32;
-    if (end>length) fail("load commands exceed input");
-    unsigned uuid=0,text=0;
-    for (uint32_t i=0;i<rd32(16);i++) {
-        if (p>end || end-p<8) fail("truncated load command");
-        uint32_t c=rd32(p),n=rd32(p+4);
-        if (n<8 || n>end-p) fail("invalid load command size");
-        if (c==27) {
-            if (n!=24 || uuid++ || memcmp(data+p+8,expected_uuid,16))
-                fail("unsupported build UUID; expected supplied 14.0 beta 2 restored_external");
-        } else if (c==25) {
-            if (n<72) fail("truncated segment");
-            uint64_t f=rd64(p+40),s=rd64(p+48);
-            if (f>length || s>length-f || rd32(p+64)>(n-72)/80) fail("invalid segment bounds");
-            for (uint32_t j=0;j<rd32(p+64);j++) {
-                size_t q=p+72+j*80;
-                if (memcmp(data+q,"__text\0",7) || memcmp(data+q+16,"__TEXT\0",7)) continue;
-                if (text++ || !(rd32(p+60)&4)) fail("duplicate or non-executable text section");
-                uint64_t v=rd64(q+32),z=rd64(q+40),o=rd32(q+48);
-                if (o>length || z>length-o || o<f || o-f>s || z>s-(o-f) ||
-                    v<rd64(p+24) || v-rd64(p+24)!=o-f || v-o!=0x100000000ULL)
-                    fail("unsupported text mapping");
-                for (size_t k=0;k<sizeof(patches)/sizeof(patches[0]);k++)
-                    if (patches[k].offset<o || patches[k].offset-o>z || patches[k].size>z-(patches[k].offset-o))
-                        fail("target function outside executable text");
-                if (o>0x137bc || z<0x14fbc+sizeof(seal_caller)-o) fail("callers outside text");
-            }
-        } else if (c==0x2c) {
-            if (n<24 || rd32(p+16)) fail("encrypted executable unsupported");
-        }
-        p+=n;
-    }
-    if (p!=end || uuid!=1 || text!=1) fail("required Mach-O metadata missing");
-    if (!span(0x137bc,sizeof(install_caller)) || !span(0x14fbc,sizeof(seal_caller)) ||
-        memcmp(data+0x137bc,install_caller,sizeof(install_caller)) ||
-        memcmp(data+0x14fbc,seal_caller,sizeof(seal_caller))) fail("restore-stage caller guards differ");
+static void fail(const char *why) {
+    fprintf(stderr, "restoredpatcher-iOS14: %s\n", why);
+    exit(1);
 }
-static void save(const char *path,mode_t mode) {
-    size_t n=strlen(path);if (n>SIZE_MAX-16) fail("output path too long");
-    char *tmp=malloc(n+16);if (!tmp) fail("out of memory");
-    snprintf(tmp,n+16,"%s.tmp.XXXXXX",path);
-    int fd=mkstemp(tmp);if (fd<0) { perror(path);free(tmp);exit(1); }
-    if (fchmod(fd,mode&0777)) { close(fd);unlink(tmp);free(tmp);fail("cannot set output mode"); }
-    FILE *f=fdopen(fd,"wb");
-    if (!f) { close(fd);unlink(tmp);free(tmp);fail("cannot open output stream"); }
-    int bad=fwrite(data,1,length,f)!=length;
-    if (fclose(f)) bad=1;
-    if (bad) { unlink(tmp);free(tmp);fail("cannot write complete output"); }
-    if (rename(tmp,path)) { perror(path);unlink(tmp);free(tmp);exit(1); }
+static uint32_t rd32(size_t p) {
+    if (p > length || length - p < 4) fail("truncated 32-bit field");
+    return (uint32_t)data[p] | (uint32_t)data[p+1] << 8
+         | (uint32_t)data[p+2] << 16 | (uint32_t)data[p+3] << 24;
+}
+static uint64_t rd64(size_t p) { return rd32(p) | (uint64_t)rd32(p+4) << 32; }
+
+/* mov w0, #0 ; ret  -- both callers treat a nonzero W0 as the error. */
+static const unsigned char success[8] = { 0x00,0x00,0x80,0x52, 0xc0,0x03,0x5f,0xd6 };
+static const uint32_t SUCCESS_I0 = 0x52800000u;  /* mov w0, #0 */
+static const uint32_t SUCCESS_I1 = 0xD65F03C0u;  /* ret         */
+
+/* Mach-O section info, filled in by parse_macho(). */
+static size_t   text_off,  text_size;
+static uint64_t text_vm;
+static size_t   cstr_off,  cstr_size;
+static uint64_t cstr_vm;
+static size_t   cfstr_off, cfstr_size;
+static uint64_t cfstr_vm;
+
+static int seg_eq(const unsigned char *p, const char *s) {
+    size_t n = strlen(s);
+    if (n > 16) return 0;
+    if (memcmp(p, s, n)) return 0;
+    for (size_t i = n; i < 16; i++) if (p[i]) return 0;
+    return 1;
+}
+
+static void parse_macho(void) {
+    if (length < 32 || rd32(0) != 0xfeedfacfu || rd32(4) != 0x0100000cu || rd32(12) != 2)
+        fail("expected thin little-endian ARM64 Mach-O executable");
+    uint32_t ncmds = rd32(16);
+    size_t end = 32 + (size_t)rd32(20), p = 32;
+    if (end > length) fail("load commands exceed input");
+    for (uint32_t i = 0; i < ncmds; i++) {
+        if (p > end || end - p < 8) fail("truncated load command");
+        uint32_t c = rd32(p), n = rd32(p+4);
+        if (n < 8 || n > end - p) fail("invalid load command size");
+        if (c == 0x19) { /* LC_SEGMENT_64 */
+            if (n < 72) fail("truncated segment");
+            uint64_t fileoff  = rd64(p+40);
+            uint64_t filesize = rd64(p+48);
+            uint32_t nsects   = rd32(p+64);
+            if (fileoff > length || filesize > length - fileoff) fail("invalid segment bounds");
+            if (nsects > (n - 72) / 80) fail("invalid section count");
+            for (uint32_t j = 0; j < nsects; j++) {
+                size_t q = p + 72 + (size_t)j * 80;
+                uint64_t s_vm  = rd64(q+32);
+                uint64_t s_sz  = rd64(q+40);
+                uint32_t s_off = rd32(q+48);
+                int has_bytes = (s_off != 0) || (s_sz == 0);
+                if (has_bytes && (s_off > length || s_sz > length - s_off))
+                    fail("invalid section bounds");
+                if (seg_eq(data+q+16, "__TEXT") && seg_eq(data+q, "__text")) {
+                    if (text_size) fail("multiple __TEXT,__text sections");
+                    text_off = s_off; text_size = s_sz; text_vm = s_vm;
+                } else if (seg_eq(data+q+16, "__TEXT") && seg_eq(data+q, "__cstring")) {
+                    if (cstr_size) fail("multiple __TEXT,__cstring sections");
+                    cstr_off = s_off; cstr_size = s_sz; cstr_vm = s_vm;
+                } else if (seg_eq(data+q+16, "__DATA_CONST") && seg_eq(data+q, "__cfstring")) {
+                    if (cfstr_size) fail("multiple __DATA_CONST,__cfstring sections");
+                    cfstr_off = s_off; cfstr_size = s_sz; cfstr_vm = s_vm;
+                }
+            }
+        } else if (c == 0x2c) { /* LC_ENCRYPTION_INFO_64 */
+            if (n < 24 || rd32(p+16)) fail("encrypted executable unsupported");
+        }
+        p += n;
+    }
+    if (p != end) fail("stray bytes after load commands");
+    if (!text_size)  fail("missing __TEXT,__text");
+    if (!cstr_size)  fail("missing __TEXT,__cstring");
+    if (!cfstr_size) fail("missing __DATA_CONST,__cfstring");
+    if (text_size % 4) fail("__text size not instruction-aligned");
+}
+
+/* Locate a C string in __cstring. Returns its VM address, or 0 if absent/ambiguous. */
+static uint64_t find_cstring_vm(const char *s) {
+    size_t sl = strlen(s);
+    if (sl == 0 || cstr_size < sl + 1) return 0;
+    uint64_t found = 0;
+    for (size_t i = 0; i + sl + 1 <= cstr_size; i++) {
+        if (i > 0 && data[cstr_off + i - 1] != 0) continue;
+        if (memcmp(data + cstr_off + i, s, sl)) continue;
+        if (data[cstr_off + i + sl] != 0) continue;
+        if (found) return 0;
+        found = cstr_vm + i;
+    }
+    return found;
+}
+
+/* Locate the __DATA_CONST,__cfstring entry whose c-string pointer equals the given
+ * VM address. CFString entries are 32 bytes: isa(8), flags(8), cstr(8), length(8). */
+static uint64_t find_cfstring_for(uint64_t cstr_vm_addr) {
+    if (cfstr_size < 32) return 0;
+    uint64_t found = 0;
+    for (size_t i = 0; i + 32 <= cfstr_size; i += 32) {
+        if (rd64(cfstr_off + i + 16) != cstr_vm_addr) continue;
+        if (found) return 0;
+        found = cfstr_vm + i;
+    }
+    return found;
+}
+
+/* Scan __text for an ADR whose PC-relative target equals target_vm.
+ * Must appear exactly once; returns the file offset of the ADR, or 0 otherwise. */
+static size_t find_unique_adr(uint64_t target_vm) {
+    size_t found_off = 0;
+    int hits = 0;
+    for (size_t p = text_off; p + 4 <= text_off + text_size; p += 4) {
+        uint32_t i = rd32(p);
+        if ((i & 0x9F000000u) != 0x10000000u) continue; /* ADR only, not ADRP */
+        uint32_t immlo = (i >> 29) & 0x3u;
+        uint32_t immhi = (i >> 5)  & 0x7FFFFu;
+        int64_t imm21 = (int64_t)((immhi << 2) | immlo);
+        if (imm21 & (1LL << 20)) imm21 -= (1LL << 21);
+        uint64_t pc_vm = text_vm + (p - text_off);
+        if ((uint64_t)((int64_t)pc_vm + imm21) != target_vm) continue;
+        if (hits++) return 0;
+        found_off = p;
+    }
+    return (hits == 1) ? found_off : 0;
+}
+
+/* Instruction-shape helpers for ARM64 (A64). */
+static int is_terminator(uint32_t i) {
+    if ((i & 0xFFFFFC1Fu) == 0xD65F0000u) return 1;  /* RET */
+    if ((i & 0xFC000000u) == 0x14000000u) return 1;  /* B (unconditional) */
+    if ((i & 0xFFFFFC1Fu) == 0xD61F0000u) return 1;  /* BR */
+    return 0;
+}
+static int is_prologue(uint32_t i) {
+    /* STP Xt, Xt2, [SP, #-imm]!  (pre-indexed, Rn=SP) */
+    if ((i & 0xFFC003E0u) == 0xA98003E0u) return 1;
+    /* SUB SP, SP, #imm  (any shift)                   */
+    if ((i & 0xFF8003FFu) == 0xD10003FFu) return 1;
+    /* STR Xt, [SP, #-imm]!  (pre-indexed, Rn=SP)      */
+    if ((i & 0xFFE00C00u) == 0xF8000C00u && ((i >> 5) & 0x1Fu) == 31) return 1;
+    /* PACIBSP (first instruction of a PAC-protected prologue) */
+    if (i == 0xD503237Fu) return 1;
+    return 0;
+}
+
+/* Walk __text backward from inside_off until we find the enclosing function start.
+ * Returns the file offset of the first instruction of the function, or 0 on failure.
+ * Sets *was_patched to 1 if those two instructions are already `mov w0,#0 ; ret`. */
+static size_t find_function_start(size_t inside_off, int *was_patched) {
+    *was_patched = 0;
+    if (inside_off <= text_off) return 0;
+    size_t limit = text_off;
+    size_t floor = (inside_off > 0x20000) ? (inside_off - 0x20000) : limit;
+    if (floor < limit) floor = limit;
+    for (size_t p = inside_off; p > floor; ) {
+        p -= 4;
+        uint32_t i = rd32(p);
+        if (!is_terminator(i)) continue;
+        /* Candidate 1: a fresh function starts right after this terminator. */
+        size_t start = p + 4;
+        if (start + 8 <= text_off + text_size) {
+            uint32_t s0 = rd32(start);
+            if (is_prologue(s0)) return start;
+        }
+        /* Candidate 2: this terminator is the `ret` of an already-patched
+         * mov-w0-zero / ret pair; the enclosing function starts at p-4. */
+        if (p >= text_off + 4 && i == SUCCESS_I1) {
+            uint32_t prev = rd32(p - 4);
+            if (prev == SUCCESS_I0) { *was_patched = 1; return p - 4; }
+        }
+        /* Otherwise this terminator belongs to internal control flow of the
+         * current function (tail-call B, an early-exit RET, etc.); keep walking. */
+    }
+    return 0;
+}
+
+static void save(const char *path, mode_t mode) {
+    size_t n = strlen(path);
+    if (n > SIZE_MAX - 16) fail("output path too long");
+    char *tmp = malloc(n + 16);
+    if (!tmp) fail("out of memory");
+    snprintf(tmp, n + 16, "%s.tmp.XXXXXX", path);
+    int fd = mkstemp(tmp);
+    if (fd < 0) { perror(path); free(tmp); exit(1); }
+    if (fchmod(fd, mode & 0777)) {
+        close(fd); unlink(tmp); free(tmp); fail("cannot set output mode");
+    }
+    FILE *f = fdopen(fd, "wb");
+    if (!f) { close(fd); unlink(tmp); free(tmp); fail("cannot open output stream"); }
+    int bad = fwrite(data, 1, length, f) != length;
+    if (fclose(f)) bad = 1;
+    if (bad) { unlink(tmp); free(tmp); fail("cannot write complete output"); }
+    if (rename(tmp, path)) { perror(path); unlink(tmp); free(tmp); exit(1); }
     free(tmp);
 }
-int main(int argc,char **argv) {
-    if (argc!=3) { fprintf(stderr,"Usage: %s [input restored] [output restored]\n",argv[0]);return 2; }
-    struct stat st,ot;
-    if (stat(argv[1],&st)) { perror(argv[1]);return 1; }
+
+struct target {
+    const char *message;   /* identifying error string in __cstring   */
+    const char *label;     /* human-readable name for log output      */
+};
+static struct target targets[] = {
+    { "failed to install root hash",
+      "install_root_hash / SSV root-hash installation" },
+    { "failed to seal system volume.",
+      "seal_system_volume / system-volume sealing"      },
+};
+
+int main(int argc, char **argv) {
+    if (argc != 3) {
+        fprintf(stderr, "Usage: %s [input restored] [output restored]\n", argv[0]);
+        return 2;
+    }
+    struct stat st, ot;
+    if (stat(argv[1], &st)) { perror(argv[1]); return 1; }
     if (!S_ISREG(st.st_mode)) fail("input must be a regular file");
-    if (!stat(argv[2],&ot) && st.st_dev==ot.st_dev && st.st_ino==ot.st_ino) fail("output must not alias input");
-    FILE *f=fopen(argv[1],"rb");if (!f) { perror(argv[1]);return 1; }
-    if (fseek(f,0,SEEK_END)) fail("cannot seek input");
-    long size=ftell(f);if (size<32 || fseek(f,0,SEEK_SET)) fail("invalid input size");
-    length=(size_t)size;data=malloc(length);if (!data) fail("out of memory");
-    if (fread(data,1,length,f)!=length) fail("cannot read complete input");
+    if (!stat(argv[2], &ot) && st.st_dev == ot.st_dev && st.st_ino == ot.st_ino)
+        fail("output must not alias input");
+
+    FILE *f = fopen(argv[1], "rb");
+    if (!f) { perror(argv[1]); return 1; }
+    if (fseek(f, 0, SEEK_END)) fail("cannot seek input");
+    long size = ftell(f);
+    if (size < 32 || fseek(f, 0, SEEK_SET)) fail("invalid input size");
+    length = (size_t)size;
+    data = malloc(length);
+    if (!data) fail("out of memory");
+    if (fread(data, 1, length, f) != length) fail("cannot read complete input");
     if (fclose(f)) fail("input close failed");
-    parse();
-    /* Validate BOTH complete functions before changing any bytes. */
-    unsigned changed=0;
-    for (size_t i=0;i<sizeof(patches)/sizeof(patches[0]);i++) {
-        struct patch *p=&patches[i];
-        if (!span(p->offset,p->size)) fail("truncated target function");
-        if (!memcmp(data+p->offset,p->original,p->size)) { p->changed=1;changed++; }
-        else if (memcmp(data+p->offset,success,sizeof(success)) ||
-                 memcmp(data+p->offset+sizeof(success),p->original+sizeof(success),p->size-sizeof(success)))
-            fail("target function differs from original and recognized patched forms; no output written");
+
+    parse_macho();
+
+    enum { N = sizeof(targets) / sizeof(targets[0]) };
+    size_t patch_off[N] = {0};
+    int    already[N]   = {0};
+
+    for (size_t k = 0; k < N; k++) {
+        uint64_t s_vm = find_cstring_vm(targets[k].message);
+        if (!s_vm) fail("identifying error string not found or not unique in __cstring");
+        uint64_t cf_vm = find_cfstring_for(s_vm);
+        if (!cf_vm) fail("CFString wrapping the identifying error string not found or not unique");
+        size_t adr_off = find_unique_adr(cf_vm);
+        if (!adr_off) fail("ADR referencing the identifying CFString not found or not unique in __text");
+        size_t fstart = find_function_start(adr_off, &already[k]);
+        if (!fstart) fail("could not locate the enclosing function start");
+        if (fstart + 8 > text_off + text_size) fail("function start too close to __text end");
+        for (size_t j = 0; j < k; j++)
+            if (patch_off[j] == fstart) fail("two targets resolved to the same function");
+        patch_off[k] = fstart;
     }
-    for (size_t i=0;i<sizeof(patches)/sizeof(patches[0]);i++) {
-        struct patch *p=&patches[i];memcpy(data+p->offset,success,sizeof(success));
-        printf("%s: %s (file 0x%zx)\n",p->name,p->changed?"patched to return success":"already patched",p->offset);
+
+    unsigned changed = 0;
+    for (size_t k = 0; k < N; k++) {
+        if (already[k]) {
+            printf("%s: already patched (file 0x%zx)\n", targets[k].label, patch_off[k]);
+        } else {
+            memcpy(data + patch_off[k], success, sizeof success);
+            printf("%s: patched to return success (file 0x%zx)\n",
+                   targets[k].label, patch_off[k]);
+            changed++;
+        }
     }
-    save(argv[2],st.st_mode);
-    printf("Wrote %s (%zu bytes, unchanged size).\n",argv[2],length);
+
+    save(argv[2], st.st_mode);
+    printf("Wrote %s (%zu bytes, unchanged size).\n", argv[2], length);
     if (changed) puts("Code signature is stale; re-sign with the original entitlements before installation.");
-    puts("SSV root-hash requests and system-volume sealing are bypassed; device restore/boot still requires testing.");
-    free(data);return 0;
+    puts("SSV root-hash install and system-volume sealing are bypassed; device restore/boot still needs testing.");
+    free(data);
+    return 0;
 }
