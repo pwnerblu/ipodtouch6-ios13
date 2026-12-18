@@ -1,9 +1,9 @@
-/* iOS 14.0 beta 2/final through 14.3 mini4 PMU/GPIO adaptation.
+/* iOS 14.0 beta 2/final through 14.4 mini4 PMU/GPIO adaptation.
  * Discovery uses segment names and guarded byte signatures, not kernel offsets
  * or UUID values/presence. Final-build variants preserve native relocations.
  */
 #define _POSIX_C_SOURCE 200809L
-/* Experimental D2186 GPIO adaptation for the mini4 iOS 14.0-14.3 kernels.
+/* Experimental D2186 GPIO adaptation for the mini4 iOS 14.0-14.4 kernels.
  * Usage: ./pmuhax2 [-n] [-v] [-B] input-kernel output-kernel
  * -B is the default: preserve native deadlines, and undo pmuhax patch [3].
  * Uses exact whole-function signatures; rejects unsupported code changes.
@@ -606,6 +606,8 @@ static uint8_t write_142_old[sizeof(gpio_write_140_old)],
                write_142_new[sizeof(gpio_write_140_new)];
 static uint8_t write_143_old[sizeof(gpio_write_140_old)],
                write_143_new[sizeof(gpio_write_140_new)];
+static uint8_t write_144_old[sizeof(gpio_write_140_old)],
+               write_144_new[sizeof(gpio_write_140_new)];
 static void variant_word(uint8_t *a,uint8_t *b,size_t p,uint32_t w) {
     for (unsigned i=0;i<4;i++) a[p+i]=b[p+i]=(uint8_t)(w>>(8*i));
 }
@@ -654,6 +656,13 @@ static void init_final_variants(void) {
     variant_word(write_143_old,write_143_new,0xdc,0x912a5c00);
     variant_word(write_143_old,write_143_new,0x110,0xb0ff7f00);
     variant_word(write_143_old,write_143_new,0x114,0x912b4800);
+    /* 14.4 retains the same GPIO logic, with relocated logging strings. */
+    memcpy(write_144_old,write_final_old,sizeof(write_144_old));
+    memcpy(write_144_new,write_final_new,sizeof(write_144_new));
+    variant_word(write_144_old,write_144_new,0xd8,0xd0ff7f00);
+    variant_word(write_144_old,write_144_new,0xdc,0x91075c00);
+    variant_word(write_144_old,write_144_new,0x110,0xd0ff7f00);
+    variant_word(write_144_old,write_144_new,0x114,0x91084800);
 }
 static void init_variants(void) {
     const size_t positions[]={0xd8,0xdc,0x110,0x114};
@@ -688,6 +697,7 @@ static void assess(struct patch *p) {
         }
     }
     const struct { const uint8_t *family,*before,*after;size_t n; } modern[]={
+        {gpio_write_old,write_144_old,write_144_new,sizeof(write_144_old)},
         {gpio_write_old,write_143_old,write_143_new,sizeof(write_143_old)},
         {gpio_write_old,write_142_old,write_142_new,sizeof(write_142_old)},
         {gpio_write_old,write_141_old,write_141_new,sizeof(write_141_old)},
