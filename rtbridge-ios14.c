@@ -1,5 +1,5 @@
 /*
- * RTBuddy v11 -> legacy v10 management protocol, for raw ARM64 iOS 14.0/14.1.
+ * RTBuddy v11 -> legacy v10 management protocol, for raw ARM64 iOS 14.0/14.1/14.5.
  * Build: cc -std=c11 -O2 -Wall -Wextra -Werror rtbridge.c -o rtbridge
  * Usage: ./rtbridge input.raw output.raw
  *
@@ -82,17 +82,22 @@ static void macho(void) {
 static uint32_t mask(uint32_t w) {
     return (w&0x7c000000u)==0x14000000u ? 0xfc000000u : UINT32_MAX;
 }
-static uint64_t find_pattern(const uint32_t *pat, size_t count) {
-    size_t found=0; uint64_t hit=0, bytes=count*4;
+static size_t pattern_hits(const uint32_t *pat,size_t count,uint64_t *hit) {
+    size_t found=0; uint64_t bytes=count*4;
     for(size_t i=0;i<nsegments;i++) {
         Segment *s=&segments[i];
         if(!(s->prot&4) || s->size<bytes) continue;
         for(uint64_t o=s->off;o<=s->off+s->size-bytes;o+=4) {
             size_t j=0;
             for(;j<count;j++) if((u32(o+4*j)&mask(pat[j]))!=(pat[j]&mask(pat[j]))) break;
-            if(j==count) { hit=o; found++; }
+            if(j==count) { *hit=o; found++; }
         }
     }
+    return found;
+}
+static uint64_t find_pattern(const uint32_t *pat,size_t count) {
+    uint64_t hit=0;
+    size_t found=pattern_hits(pat,count,&hit);
     if(found!=1) die(found ? "ambiguous RTBuddy layout; no output written" :
                                 "unsupported or already modified RTBuddy layout; no output written");
     return hit;
@@ -145,6 +150,32 @@ static const uint32_t map_pattern[] = {
     0xa9434ff4u,0xa94257f6u,0xa9415ff8u,0x910143ffu,0xd65f03c0u,0xaa1303e0u,
     0x94001de3u,
 };
+/* Audited 14.5 compiler layouts. BL targets are decoded from the input. */
+static const uint32_t hello_pattern_145[] = {
+    0xd100c3ffu,0xa9014ff4u,0xa9027bfdu,0x910083fdu,0xaa0003f3u,0xf90007ffu,
+    0xaa0003e5u,0xf8470ca0u,0xb940d408u,0x7100111fu,0x54000060u,0x7140211fu,
+    0x540004a1u,0xb900e661u,0x12003c28u,0x71002d1fu,0x54000388u,0x53107c28u,
+    0x71002d1fu,0x54000323u,0x528000a1u,0x97ffe20eu,0xd2800000u,0x940021d4u,
+    0x7100001fu,0x1a9f07e8u,0x39440269u,0x331f1d28u,0xd2800169u,0xf2a00169u,
+    0xf2e00409u,0xb3602109u,0xf90007e9u,0xf9400268u,0xf9407508u,0x910023e1u,
+    0xaa1303e0u,0xd2800002u,0x52800023u,0xd63f0100u,0xa9427bfdu,0xa9414ff4u,
+    0x9100c3ffu,0xd65f03c0u,0x910023e2u,0x910023e4u,0xaa1303e1u,0xaa1303e3u,
+    0x94001e3bu,0xaa1303e0u,0x94001e1fu,
+};
+static const uint32_t map_pattern_145[] = {
+    0xd10143ffu,0xa9015ff8u,0xa90257f6u,0xa9034ff4u,0xa9047bfdu,0x910103fdu,
+    0xaa0003f3u,0xf9403800u,0xb940d408u,0x7100151fu,0x54000781u,0xaa0103f4u,
+    0xd3609437u,0x924d0036u,0x39440668u,0x531b6af5u,0x340000a8u,0xaa1303e0u,
+    0xaa1503e1u,0x940000a7u,0x14000013u,0x5ac01288u,0x4b0802a8u,0x11008101u,
+    0x97ffddf2u,0x34000134u,0x340000b5u,0x36000094u,0xf9403a60u,0xaa1503e1u,
+    0x97ffdefeu,0x110006b5u,0x53017e94u,0x35ffff34u,0x710002ffu,0x1a9f17e0u,
+    0xb4000076u,0x52800028u,0x39040668u,0x2a0003e8u,0xaa1782c9u,0xaa080128u,
+    0xb2490108u,0xf90007e8u,0xf9400268u,0xf9407508u,0x910023e1u,0xaa1303e0u,
+    0xd2800002u,0x52800023u,0xd63f0100u,0xb40001b6u,0x35000180u,0xf9403a60u,
+    0x528000c1u,0x97ffe1b9u,0xb9410668u,0x340000c8u,0x7100051fu,0x1a9f17e1u,
+    0xaa1303e0u,0x97fffeeau,0x14000002u,0x52800000u,0xa9447bfdu,0xa9434ff4u,
+    0xa94257f6u,0xa9415ff8u,0x910143ffu,0xd65f03c0u,0xaa1303e0u,0x94001e2du,
+};
 /* Replacement ARM64 handler:
  *   validate state 5; on first map require bit 0, size endpoint storage from
  *   the highest set bit, register endpoints 1..51, cache enumeration, ACK 1;
@@ -184,8 +215,10 @@ static uint64_t diagnostic(uint64_t cold) {
         uint64_t str=offset(a,sizeof(text),0);
         if(memcmp(data+str,text,sizeof(text))) continue;
         /* This exact error-argument sequence occurs just before the format load. */
-        if(o<begin+24 || u32(o-24)!=0x5280016au ||
-           u32(o-20)!=0xa901a7e8u || u32(o-16)!=0xa902d7eau)
+        if(o<begin+24) die("truncated hello diagnostic arguments");
+        int args_old=u32(o-20)==0xa901a7e8u && u32(o-16)==0xa902d7eau;
+        int args_145=u32(o-20)==0xa902d3eau && u32(o-16)==0xa901a7e8u;
+        if(u32(o-24)!=0x5280016au || (!args_old && !args_145))
             die("unexpected hello diagnostic arguments");
         result=o-24; hits++;
     }
@@ -193,20 +226,21 @@ static uint64_t diagnostic(uint64_t cold) {
     return result;
 }
 /* Decode an ADRP/ADD address pair without assuming a kernel base. */
-static uint64_t pair_address(uint64_t o, unsigned reg) {
+static uint64_t pair_address_as(uint64_t o,unsigned reg,unsigned dest) {
     uint32_t w=u32(o), a=u32(o+4);
     if((w&0x9f00001fu)!=(0x90000000u|reg) ||
-       (a&0xffc003ffu)!=(0x91000000u|(reg<<5)|reg))
+       (a&0xffc003ffu)!=(0x91000000u|(reg<<5)|dest))
         die("unexpected diagnostic address reference");
     uint32_t imm=((w>>29)&3)|(((w>>5)&0x7ffff)<<2);
     return (va(o)&~UINT64_C(4095))+
         (uint64_t)(signed_bits(imm,21)*4096)+((a>>10)&4095);
 }
+static uint64_t pair_address(uint64_t o,unsigned reg) { return pair_address_as(o,reg,reg); }
 /* Keep the failed-map panic, but expose address, length and mailbox history.
  * The wrapper spills length at parent SP+0x10 and address at SP+0x18.
  * This is diagnostic only: no map checks or return values are changed.
  */
-static uint64_t memory_diagnostic(uint64_t debug) {
+static uint64_t memory_diagnostic(uint64_t debug,int modern145) {
     static const uint32_t wrapper[]={
         0xd10103ff,0xa9024ff4,0xa9037bfd,0x9100c3fd,0xaa0003f3,
         0xa90107e2,0xf90007ff,0xf9400008,0xf942a508,0xd63f0100,
@@ -232,21 +266,24 @@ static uint64_t memory_diagnostic(uint64_t debug) {
         die("unexpected slave-memory wrapper");
     pair_address(w+48,1);
     uint64_t c=offset(target(w+104),100,1);
+    unsigned line=modern145?56:60,fn=modern145?60:64,simple=modern145?68:72;
     if(u32(c)!=0xd10103ff || u32(c+4)!=0xa9037bfd ||
        u32(c+8)!=0x9100c3fd || u32(c+12)!=0xf9406000 ||
-       u32(c+16)!=0xb5000080 || u32(c+56)!=0xf90013e9 ||
-       (u32(c+60)&0xffe0001fu)!=0x52800009u)
+       u32(c+16)!=0xb5000080 ||
+       (!modern145 && u32(c+56)!=0xf90013e9) ||
+       (modern145 && (u32(c+76)!=0xa901b3e9 || u32(c+80)!=0xa900abeb || u32(c+84)!=0xf90003e8)) ||
+       (u32(c+line)&0xffe0001fu)!=0x52800009u)
         die("unexpected failed-map panic layout");
     /* W9 holds a diagnostic source line, not protocol data. It changes from
      * 2384 to 2394 in 14.1; validate its MOV form and the referenced assertion
      * instead of treating a source-line number as a build identity check.
      */
-    uint64_t assertion=offset(pair_address(c+48,9),7,0);
-    uint64_t function=offset(pair_address(c+72,11),22,0);
+    uint64_t assertion=offset(pair_address_as(c+48,9,modern145?12:9),7,0);
+    uint64_t function=offset(pair_address(c+simple,11),22,0);
     if(memcmp(data+assertion,"buffer",7) ||
        memcmp(data+function,"slaveMemoryFromIOPPhys",22))
         die("unexpected failed-map assertion context");
-    uint64_t fmt=pair_address(c+64,10), f=offset(fmt,sizeof(oldtext),0);
+    uint64_t fmt=pair_address(c+fn,10), f=offset(fmt,sizeof(oldtext),0);
     if(memcmp(data+f,oldtext,sizeof(oldtext)) || sizeof(newtext)>sizeof(oldtext))
         die("unexpected failed-map diagnostic string");
     uint64_t panic=target(c+96);
@@ -268,32 +305,35 @@ static uint64_t memory_diagnostic(uint64_t debug) {
  * byte jump table. The original factory code and every case body stay in place.
  * Old 5..30 are application endpoints; special 31/32/33 became 6/7/8 in v11.
  */
-static void legacy_factory(uint64_t reg_va, uint64_t table) {
+static void legacy_factory(uint64_t reg_va,uint64_t table,int modern145) {
     uint64_t r=offset(reg_va,0x1b0,1);
     static const uint32_t first[]={0xd10183ff,0xa9025ff8,0xa90357f6,
         0xa9044ff4,0xa9057bfd,0x910143fd,0xaa0103f4,0xaa0003f3};
     for(size_t i=0;i<COUNT(first);i++) if(u32(r+4*i)!=first[i])
         die("unexpected endpoint factory prologue");
-    if(u32(r+48)!=0x7100203f || u32(r+52)!=0x540002e8 ||
-       u32(r+56)!=0x2a1403e8 || u32(r+68)!=0x1000008a ||
-       u32(r+72)!=0x3868692b || u32(r+76)!=0x8b0b094a ||
-       u32(r+80)!=0xd61f0140) die("unexpected endpoint factory dispatch");
-    uint64_t t=offset(pair_address(r+60,9),9,0);
+    unsigned delta=modern145?4:0;
+    if(modern145 && u32(r+48)!=0xa900ffff) die("unexpected factory stack initialization");
+    uint64_t dispatch=r+delta;
+    if(u32(dispatch+48)!=0x7100203f || u32(dispatch+52)!=0x540002e8 ||
+       u32(dispatch+56)!=0x2a1403e8 || u32(dispatch+68)!=0x1000008a ||
+       u32(dispatch+72)!=0x3868692b || u32(dispatch+76)!=0x8b0b094a ||
+       u32(dispatch+80)!=0xd61f0140) die("unexpected endpoint factory dispatch");
+    uint64_t t=offset(pair_address(dispatch+60,9),9,0);
     static const unsigned char original[]={0,69,122,138,155,15,35,88,106};
     if(memcmp(data+t,original,sizeof(original))) die("unexpected endpoint case table");
     /* Validate constructor endpoint arguments before changing any of them. */
-    uint64_t c32=offset(target(r+84+original[7]*4+4),0x50,1);
-    uint64_t c33=offset(target(r+84+original[8]*4+4),0x38,1);
+    uint64_t c32=offset(target(dispatch+84+original[7]*4+4),0x50,1);
+    uint64_t c33=offset(target(dispatch+84+original[8]*4+4),0x38,1);
     uint64_t i33=offset(target(c33+0x34),0x38,1);
-    if(u32(r+0x128)!=0x528000c1 || u32(c32+0x4c)!=0x528000e4 ||
+    if(u32(dispatch+0x128)!=0x528000c1 || u32(c32+0x4c)!=0x528000e4 ||
        u32(i33+0x30)!=0x52800105) die("unexpected special endpoint IDs");
     /* The generic service name also changed with the application base:
      * final formats role + Endpoint + (id-31), legacy uses (id-5).
      * ASPStorage matches ANSEndpoint1, so id 6 must produce that exact name.
      */
-    if(u32(r+0x90)!=0xaa1303e0 || u32(r+0x94)!=0xaa1403e1)
+    if(u32(dispatch+0x90)!=0xaa1303e0 || u32(dispatch+0x94)!=0xaa1403e1)
         die("unexpected generic endpoint service path");
-    uint64_t service=offset(target(r+0x98),0x3c,1);
+    uint64_t service=offset(target(dispatch+0x98),0x3c,1);
     if(u32(service)!=0xa9bd57f6 || u32(service+4)!=0xa9014ff4 ||
        u32(service+8)!=0xa9027bfd || u32(service+0x30)!=0xaa1303e0 ||
        u32(service+0x34)!=0xaa1403e1) die("unexpected generic endpoint service constructor");
@@ -309,15 +349,15 @@ static void legacy_factory(uint64_t reg_va, uint64_t table) {
        u32(name+0x44)!=0xa9004fe0) die("unexpected application endpoint name format");
     for(unsigned i=0;i<34;i++)
         data[table+i]=i<5?original[i]:(i>=31?original[i-25]:original[5]);
-    put32(r+48,0x7100843f); /* cmp w1,#33 */
-    uint64_t from=va(r+60)&~UINT64_C(4095), to=va(table)&~UINT64_C(4095);
+    put32(dispatch+48,0x7100843f); /* cmp w1,#33 */
+    uint64_t from=va(dispatch+60)&~UINT64_C(4095), to=va(table)&~UINT64_C(4095);
     uint64_t distance=to>=from?to-from:from-to;
     if(distance>=(UINT64_C(1)<<32)) die("endpoint table ADRP out of range");
     int64_t pages=(int64_t)(distance/4096); if(to<from) pages=-pages;
     uint32_t imm=(uint32_t)pages&0x1fffff;
-    put32(r+60,0x90000009u|((imm&3)<<29)|((imm>>2)<<5));
-    put32(r+64,0x91000129u|((uint32_t)(va(table)&4095)<<10));
-    put32(r+0x128,0x528003e1); /* mov w1,#31 */
+    put32(dispatch+60,0x90000009u|((imm&3)<<29)|((imm>>2)<<5));
+    put32(dispatch+64,0x91000129u|((uint32_t)(va(table)&4095)<<10));
+    put32(dispatch+0x128,0x528003e1); /* mov w1,#31 */
     put32(c32+0x4c,0x52800404); /* mov w4,#32 */
     put32(i33+0x30,0x52800425); /* mov w5,#33 */
     put32(name+0x10,0x51001433); /* sub w19,w1,#5: endpoint 6 -> Endpoint1 */
@@ -342,34 +382,53 @@ int main(int argc,char **argv) {
     }
     if(close(fd)) die("input close failed");
     macho();
-    uint64_t h=find_pattern(hello_pattern,COUNT(hello_pattern));
-    uint64_t m=find_pattern(map_pattern,COUNT(map_pattern));
+    uint64_t h=0,h145=0,m=0,m145=0;
+    size_t nh=pattern_hits(hello_pattern,COUNT(hello_pattern),&h);
+    size_t nh145=pattern_hits(hello_pattern_145,COUNT(hello_pattern_145),&h145);
+    size_t nm=pattern_hits(map_pattern,COUNT(map_pattern),&m);
+    size_t nm145=pattern_hits(map_pattern_145,COUNT(map_pattern_145),&m145);
+    if(nh+nh145!=1 || nm+nm145!=1 || nh!=nm)
+        die("unsupported, mixed, ambiguous or already modified RTBuddy layout; no output written");
+    int modern145=nh145==1;
+    if(modern145) { h=h145; m=m145; }
+    size_t map_words=modern145?COUNT(map_pattern_145):COUNT(map_pattern);
     uint64_t state=target(h+21*4);
-    if(state!=target(m+56*4)) die("inconsistent state helper references");
+    if(state!=target(m+(modern145?55:56)*4)) die("inconsistent state helper references");
     uint64_t active=target(m+19*4), grow=target(m+24*4);
-    uint64_t reg=target(m+30*4), power=target(m+62*4), panic=target(m+72*4);
+    uint64_t reg=target(m+30*4), power=target(m+(modern145?61:62)*4), panic=target(m+(modern145?71:72)*4);
     /* Active-page reader must be the analyzed 32-entry endpoint-state query. */
     static const uint32_t active_pat[]={
         0xa9bc5ff8,0xa90157f6,0xa9024ff4,0xa9037bfd,0x9100c3fd,
         0xaa0103f3,0xaa0003f5,0x52800014,0x52800016,0x52800037};
     uint64_t ap=offset(active,sizeof(active_pat),1);
-    for(size_t i=0;i<COUNT(active_pat);i++) if(u32(ap+4*i)!=active_pat[i])
-        die("unexpected active-endpoint helper");
+    for(size_t i=0;i<COUNT(active_pat);i++) {
+        uint32_t expected=active_pat[i];
+        /* 14.5 exchanges two independent zero initializations. */
+        if(modern145 && i==7) expected=0x52800016;
+        if(modern145 && i==8) expected=0x52800014;
+        if(u32(ap+4*i)!=expected) die("unexpected active-endpoint helper");
+    }
+    if(modern145 && u32(offset(active+0x4c,4,1))!=0x2a140114)
+        die("unexpected active-endpoint bit accumulation");
     uint64_t hello_cold=target(h+48*4);
     uint64_t d=diagnostic(hello_cold);
     /* Follow the original hello panic's debug-string helper to its function.
      * The compiler outlined a global-name store followed by a tail B.
      */
-    uint64_t stub=offset(target(offset(hello_cold+0xac,4,1)),8,1);
-    if(u32(stub)!=0xf90002c8 || (u32(stub+4)&0xfc000000u)!=0x14000000u)
-        die("unexpected RTBuddy debug-info thunk");
-    uint64_t debug=va(stub+4)+(uint64_t)(signed_bits(u32(stub+4),26)*4);
+    uint64_t debug=target(offset(hello_cold+0xac,4,1));
+    if(!modern145) {
+        uint64_t stub=offset(debug,8,1);
+        if(u32(stub)!=0xf90002c8 || (u32(stub+4)&0xfc000000u)!=0x14000000u)
+            die("unexpected RTBuddy debug-info thunk");
+        debug=va(stub+4)+(uint64_t)(signed_bits(u32(stub+4),26)*4);
+    }
     uint64_t db=offset(debug,16,1);
     if(u32(db)!=0xd10103ff || u32(db+4)!=0xa9024ff4 ||
        u32(db+8)!=0xa9037bfd || u32(db+12)!=0x9100c3fd)
         die("unexpected RTBuddy debug-info function");
-    uint64_t factory_table=memory_diagnostic(debug);
-    legacy_factory(reg,factory_table);
+    if(modern145 && u32(db+20)!=0xa900ffff) die("unexpected debug-info initialization");
+    uint64_t factory_table=memory_diagnostic(debug,modern145);
+    legacy_factory(reg,factory_table,modern145);
     /* Legacy major 10, minor 3; preserve the range check and error path. */
     put32(h+15*4,0x71000d1f); /* cmp w8,#3: minimum <= minor 3 */
     put32(h+18*4,0x7100291f); /* cmp w8,#10: legacy major must match */
@@ -378,7 +437,8 @@ int main(int argc,char **argv) {
     put32(h+29*4,0xf2a00149); /* movk x9,#10,lsl #16 */
     put32(d,0x5280014a);     /* error diagnostic: kext=a */
     for(size_t i=0;i<COUNT(legacy_map);i++) put32(m+4*i,legacy_map[i]);
-    for(size_t i=COUNT(legacy_map);i<COUNT(map_pattern);i++) put32(m+4*i,0xd503201f);
+    if(COUNT(legacy_map)>map_words) die("legacy map handler exceeds original function");
+    for(size_t i=COUNT(legacy_map);i<map_words;i++) put32(m+4*i,0xd503201f);
     relocate(m+0x40,grow); relocate(m+0x5c,reg);
     relocate(m+0x84,active); relocate(m+0x94,active);
     relocate(m+0xd8,state); relocate(m+0xf8,power); relocate(m+0x110,panic);

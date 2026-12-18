@@ -1,9 +1,9 @@
-/* iOS 14.0 beta 2/final and 14.1 mini4 PMU/GPIO adaptation.
+/* iOS 14.0 beta 2/final through 14.7 mini4 PMU/GPIO adaptation.
  * Discovery uses segment names and guarded byte signatures, not kernel offsets
  * or UUID values/presence. Final-build variants preserve native relocations.
  */
 #define _POSIX_C_SOURCE 200809L
-/* Experimental D2186 GPIO adaptation for the mini4 iOS 14.0/14.1 kernel.
+/* Experimental D2186 GPIO adaptation for the mini4 iOS 14.0-14.7 kernels.
  * Usage: ./pmuhax2 [-n] [-v] [-B] input-kernel output-kernel
  * -B is the default: preserve native deadlines, and undo pmuhax patch [3].
  * Uses exact whole-function signatures; rejects unsupported code changes.
@@ -602,8 +602,34 @@ static uint8_t direction_final_old[sizeof(gpio_direction_140_old)],
                timing1_final_native[sizeof(timing1_140_native)];
 static uint8_t write_141_old[sizeof(gpio_write_140_old)],
                write_141_new[sizeof(gpio_write_140_new)];
+static uint8_t write_142_old[sizeof(gpio_write_140_old)],
+               write_142_new[sizeof(gpio_write_140_new)];
+static uint8_t write_143_old[sizeof(gpio_write_140_old)],
+               write_143_new[sizeof(gpio_write_140_new)];
+static uint8_t write_144_old[sizeof(gpio_write_140_old)],
+               write_144_new[sizeof(gpio_write_140_new)];
+static uint8_t direction_145_old[sizeof(gpio_direction_140_old)+4],
+               direction_145_new[sizeof(gpio_direction_140_new)+4],
+               write_145_old[sizeof(gpio_write_140_old)+4],
+               write_145_new[sizeof(gpio_write_140_new)+4],
+               timing0_145_bad[sizeof(timing0_140_bad)],
+               timing0_145_native[sizeof(timing0_140_native)],
+               timing1_145_bad[sizeof(timing1_140_bad)],
+               timing1_145_native[sizeof(timing1_140_native)];
+static uint8_t write_1451_old[sizeof(gpio_write_140_old)+4],
+               write_1451_new[sizeof(gpio_write_140_new)+4];
+static uint8_t write_146_old[sizeof(gpio_write_140_old)+4],
+               write_146_new[sizeof(gpio_write_140_new)+4];
+static uint8_t write_147_old[sizeof(gpio_write_140_old)+4],
+               write_147_new[sizeof(gpio_write_140_new)+4];
 static void variant_word(uint8_t *a,uint8_t *b,size_t p,uint32_t w) {
     for (unsigned i=0;i<4;i++) a[p+i]=b[p+i]=(uint8_t)(w>>(8*i));
+}
+static void initialized_variant(uint8_t *dst,const uint8_t *src,size_t n,size_t at) {
+    memcpy(dst,src,at);
+    const uint8_t initialize[]={0xff,0x3f,0x00,0x39}; /* strb wzr,[sp,#15] */
+    memcpy(dst+at,initialize,4);
+    memcpy(dst+at+4,src+at,n-at);
 }
 static void init_final_variants(void) {
 #define COPY_PAIR(dst,src) \
@@ -636,6 +662,68 @@ static void init_final_variants(void) {
     variant_word(write_141_old,write_141_new,0xdc,0x91265c00);
     variant_word(write_141_old,write_141_new,0x110,0xd0ff7fe0);
     variant_word(write_141_old,write_141_new,0x114,0x91274800);
+    /* 14.2 has the same complete GPIO function apart from logging references. */
+    memcpy(write_142_old,write_final_old,sizeof(write_142_old));
+    memcpy(write_142_new,write_final_new,sizeof(write_142_new));
+    variant_word(write_142_old,write_142_new,0xd8,0xb0ff7f40);
+    variant_word(write_142_old,write_142_new,0xdc,0x91305c00);
+    variant_word(write_142_old,write_142_new,0x110,0xb0ff7f40);
+    variant_word(write_142_old,write_142_new,0x114,0x91314800);
+    /* 14.3 also differs only in the two diagnostic-string address pairs. */
+    memcpy(write_143_old,write_final_old,sizeof(write_143_old));
+    memcpy(write_143_new,write_final_new,sizeof(write_143_new));
+    variant_word(write_143_old,write_143_new,0xd8,0xb0ff7f00);
+    variant_word(write_143_old,write_143_new,0xdc,0x912a5c00);
+    variant_word(write_143_old,write_143_new,0x110,0xb0ff7f00);
+    variant_word(write_143_old,write_143_new,0x114,0x912b4800);
+    /* 14.4 retains the same GPIO logic, with relocated logging strings. */
+    memcpy(write_144_old,write_final_old,sizeof(write_144_old));
+    memcpy(write_144_new,write_final_new,sizeof(write_144_new));
+    variant_word(write_144_old,write_144_new,0xd8,0xd0ff7f00);
+    variant_word(write_144_old,write_144_new,0xdc,0x91075c00);
+    variant_word(write_144_old,write_144_new,0x110,0xd0ff7f00);
+    variant_word(write_144_old,write_144_new,0x114,0x91084800);
+    /* 14.5 initializes the scratch byte before any indirect read. Keep that
+     * instruction and its larger function spans; all D2186 edits are inherited.
+     */
+    initialized_variant(direction_145_old,gpio_direction_140_old,sizeof(gpio_direction_140_old),0x24);
+    initialized_variant(direction_145_new,gpio_direction_140_new,sizeof(gpio_direction_140_new),0x24);
+    variant_word(direction_145_old,direction_145_new,0x4c,0x9400133e);
+    variant_word(direction_145_old,direction_145_new,0x114,0x9400130f);
+    initialized_variant(write_145_old,gpio_write_140_old,sizeof(gpio_write_140_old),0x34);
+    initialized_variant(write_145_new,gpio_write_140_new,sizeof(gpio_write_140_new),0x34);
+    const size_t positions_145[]={0x5c,0xdc,0xe0,0xe4,0x114,0x118,0x11c,0x144};
+    const uint32_t words_145[]={0x940012ed,0xd0ff7ae0,0x9137fc00,0x940012d1,
+                                0xd0ff7ae0,0x9138e800,0x940012c3,0x940012b6};
+    for (size_t i=0;i<sizeof(positions_145)/sizeof(positions_145[0]);i++)
+        variant_word(write_145_old,write_145_new,positions_145[i],words_145[i]);
+    memcpy(timing0_145_bad,timing0_140_bad,sizeof(timing0_145_bad));
+    memcpy(timing0_145_native,timing0_140_native,sizeof(timing0_145_native));
+    memcpy(timing1_145_bad,timing1_140_bad,sizeof(timing1_145_bad));
+    memcpy(timing1_145_native,timing1_140_native,sizeof(timing1_145_native));
+    variant_word(timing0_145_bad,timing0_145_native,0x14,0x940019b5);
+    variant_word(timing1_145_bad,timing1_145_native,0,0x9400198e);
+    variant_word(timing1_145_bad,timing1_145_native,0x14,0x94001992);
+    /* 14.5.1 changes only the two logging-string ADD immediates in this
+     * complete GPIO output layout. Preserve both native references. */
+    memcpy(write_1451_old,write_145_old,sizeof(write_1451_old));
+    memcpy(write_1451_new,write_145_new,sizeof(write_1451_new));
+    variant_word(write_1451_old,write_1451_new,0xe0,0x9134fc00);
+    variant_word(write_1451_old,write_1451_new,0x118,0x9135e800);
+    /* 14.6 relocates both diagnostic strings; retain their native ADRP/ADD
+     * pairs while requiring the complete 14.5 GPIO output function layout. */
+    memcpy(write_146_old,write_145_old,sizeof(write_146_old));
+    memcpy(write_146_new,write_145_new,sizeof(write_146_new));
+    variant_word(write_146_old,write_146_new,0xdc,0xf0ff7aa0);
+    variant_word(write_146_old,write_146_new,0xe0,0x9108fc00);
+    variant_word(write_146_old,write_146_new,0x114,0xf0ff7aa0);
+    variant_word(write_146_old,write_146_new,0x118,0x9109e800);
+    /* 14.7 changes only the two diagnostic-string ADD immediates relative
+     * to 14.6. Preserve those references in the complete-function variant. */
+    memcpy(write_147_old,write_146_old,sizeof(write_147_old));
+    memcpy(write_147_new,write_146_new,sizeof(write_147_new));
+    variant_word(write_147_old,write_147_new,0xe0,0x9119fc00);
+    variant_word(write_147_old,write_147_new,0x118,0x911ae800);
 }
 static void init_variants(void) {
     const size_t positions[]={0xd8,0xdc,0x110,0x114};
@@ -656,6 +744,7 @@ static void init_variants(void) {
 }
 static void assess(struct patch *p) {
     const uint8_t *family=p->before,*selected_before=p->before,*selected_after=p->after;
+    size_t selected_n=p->n;
     size_t a=0,b=0,na=count(p->r,p->before,p->n,&a),nb=count(p->r,p->after,p->n,&b);
     if (family==gpio_write_old) {
         for (unsigned v=0;v<WRITE_VARIANT_COUNT;v++) {
@@ -670,6 +759,16 @@ static void assess(struct patch *p) {
         }
     }
     const struct { const uint8_t *family,*before,*after;size_t n; } modern[]={
+        {gpio_write_old,write_147_old,write_147_new,sizeof(write_147_old)},
+        {gpio_write_old,write_146_old,write_146_new,sizeof(write_146_old)},
+        {gpio_write_old,write_1451_old,write_1451_new,sizeof(write_1451_old)},
+        {gpio_direction_old,direction_145_old,direction_145_new,sizeof(direction_145_old)},
+        {gpio_write_old,write_145_old,write_145_new,sizeof(write_145_old)},
+        {timing0_bad,timing0_145_bad,timing0_145_native,sizeof(timing0_145_bad)},
+        {timing1_bad,timing1_145_bad,timing1_145_native,sizeof(timing1_145_bad)},
+        {gpio_write_old,write_144_old,write_144_new,sizeof(write_144_old)},
+        {gpio_write_old,write_143_old,write_143_new,sizeof(write_143_old)},
+        {gpio_write_old,write_142_old,write_142_new,sizeof(write_142_old)},
         {gpio_write_old,write_141_old,write_141_new,sizeof(write_141_old)},
         {gpio_direction_old,direction_final_old,direction_final_new,sizeof(direction_final_old)},
         {gpio_write_old,write_final_old,write_final_new,sizeof(write_final_old)},
@@ -689,20 +788,21 @@ static void assess(struct patch *p) {
     };
     for (size_t i=0;i<sizeof(modern)/sizeof(modern[0]);i++) if (family==modern[i].family) {
         size_t va=0,vb=0;
-        if (modern[i].n!=p->n) die("internal variant length mismatch");
-        size_t nva=count(p->r,modern[i].before,p->n,&va),nvb=count(p->r,modern[i].after,p->n,&vb);
+        size_t vn=modern[i].n;
+        size_t nva=count(p->r,modern[i].before,vn,&va),nvb=count(p->r,modern[i].after,vn,&vb);
         /* Some repaired snippets are identical between compiler variants.
          * Counting the same repaired match twice is not ambiguity. */
-        int same_original=na==1 && nva==1 && a==va && !memcmp(selected_before,modern[i].before,p->n);
-        int same_repaired=nb==1 && nvb==1 && b==vb && !memcmp(selected_after,modern[i].after,p->n);
+        int same_original=selected_n==vn && na==1 && nva==1 && a==va && !memcmp(selected_before,modern[i].before,vn);
+        int same_repaired=selected_n==vn && nb==1 && nvb==1 && b==vb && !memcmp(selected_after,modern[i].after,vn);
         if (nva || nvb) {
             if (same_original || same_repaired) continue;
             if (na || nb || nva+nvb!=1) die("ambiguous PMU compiler variants; no output written");
             selected_before=modern[i].before;selected_after=modern[i].after;
+            selected_n=vn;
             na=nva;nb=nvb;a=va;b=vb;
         }
     }
-    p->before=selected_before;p->after=selected_after;
+    p->before=selected_before;p->after=selected_after;p->n=selected_n;
     if (na==1 && nb==0) { p->p=a;p->change=1; }
     else if (na==0 && nb==1) { p->p=b;p->change=0; }
     else { fprintf(stderr,"%s: original=%zu repaired=%zu\n",p->name,na,nb);die("missing, ambiguous, or unsupported patch state; no output written"); }
