@@ -1,9 +1,9 @@
-/* iOS 14.0 beta 2/final through 14.5.1 mini4 PMU/GPIO adaptation.
+/* iOS 14.0 beta 2/final through 14.6 mini4 PMU/GPIO adaptation.
  * Discovery uses segment names and guarded byte signatures, not kernel offsets
  * or UUID values/presence. Final-build variants preserve native relocations.
  */
 #define _POSIX_C_SOURCE 200809L
-/* Experimental D2186 GPIO adaptation for the mini4 iOS 14.0-14.5.1 kernels.
+/* Experimental D2186 GPIO adaptation for the mini4 iOS 14.0-14.6 kernels.
  * Usage: ./pmuhax2 [-n] [-v] [-B] input-kernel output-kernel
  * -B is the default: preserve native deadlines, and undo pmuhax patch [3].
  * Uses exact whole-function signatures; rejects unsupported code changes.
@@ -618,6 +618,8 @@ static uint8_t direction_145_old[sizeof(gpio_direction_140_old)+4],
                timing1_145_native[sizeof(timing1_140_native)];
 static uint8_t write_1451_old[sizeof(gpio_write_140_old)+4],
                write_1451_new[sizeof(gpio_write_140_new)+4];
+static uint8_t write_146_old[sizeof(gpio_write_140_old)+4],
+               write_146_new[sizeof(gpio_write_140_new)+4];
 static void variant_word(uint8_t *a,uint8_t *b,size_t p,uint32_t w) {
     for (unsigned i=0;i<4;i++) a[p+i]=b[p+i]=(uint8_t)(w>>(8*i));
 }
@@ -706,6 +708,14 @@ static void init_final_variants(void) {
     memcpy(write_1451_new,write_145_new,sizeof(write_1451_new));
     variant_word(write_1451_old,write_1451_new,0xe0,0x9134fc00);
     variant_word(write_1451_old,write_1451_new,0x118,0x9135e800);
+    /* 14.6 relocates both diagnostic strings; retain their native ADRP/ADD
+     * pairs while requiring the complete 14.5 GPIO output function layout. */
+    memcpy(write_146_old,write_145_old,sizeof(write_146_old));
+    memcpy(write_146_new,write_145_new,sizeof(write_146_new));
+    variant_word(write_146_old,write_146_new,0xdc,0xf0ff7aa0);
+    variant_word(write_146_old,write_146_new,0xe0,0x9108fc00);
+    variant_word(write_146_old,write_146_new,0x114,0xf0ff7aa0);
+    variant_word(write_146_old,write_146_new,0x118,0x9109e800);
 }
 static void init_variants(void) {
     const size_t positions[]={0xd8,0xdc,0x110,0x114};
@@ -741,6 +751,7 @@ static void assess(struct patch *p) {
         }
     }
     const struct { const uint8_t *family,*before,*after;size_t n; } modern[]={
+        {gpio_write_old,write_146_old,write_146_new,sizeof(write_146_old)},
         {gpio_write_old,write_1451_old,write_1451_new,sizeof(write_1451_old)},
         {gpio_direction_old,direction_145_old,direction_145_new,sizeof(direction_145_old)},
         {gpio_write_old,write_145_old,write_145_new,sizeof(write_145_old)},
