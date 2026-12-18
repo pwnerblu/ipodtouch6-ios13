@@ -1,4 +1,4 @@
-/* iOS 14.0 beta 2 and Azul 18A373 final layout support.
+/* iOS 14.0 beta 2/final and 14.5 layout support.
  * Segment/section discovery and guarded code/import checks; no fixed file
  * offsets, fixed virtual addresses, or UUID checks.
  */
@@ -136,10 +136,11 @@ int main(int argc,char **argv) {
     for (unsigned s=0;s<section_count;s++) {
         struct section *sec=&sections[s];if (strcmp(sec->name,"__text")) continue;
         size_t base=fileoff(sec->vm,(size_t)sec->size);
-        for (size_t i=12;i+32<=sec->size;i+=4) {
+        for (size_t i=12;i+40<=sec->size;i+=4) {
             size_t p=base+i;uint32_t w=rd32(p);
-            /* Both layouts pass one fixed MG hash and two variadic hashes.
-             * Final moved the local hashes and grew the native object by 8.
+            /* All layouts pass one fixed MG hash and two variadic hashes.
+             * Final moved the locals and grew the native object by 8. 14.5
+             * swaps the two list stores and grows the native object to 0x348.
              * These positions are within a scanned signature, not file offsets.
              * Profile 9 is BCM_43452 in each audited chipset-name switch.
              */
@@ -147,14 +148,23 @@ int main(int argc,char **argv) {
                             rd32(p+4)==0xd10143a0 && rd32(p+16)==0x52806600;
             int final_layout=rd32(p-12)==0xd10283a8 && rd32(p-8)==0xd10203b3 &&
                              rd32(p+4)==0xd10183a0 && rd32(p+16)==0x52806700;
-            if ((!beta_layout && !final_layout) || rd32(p-4)!=0xf90003f3 ||
+            int layout_145=rd32(p-8)==0xd10283a8 && rd32(p-4)==0xd10203b3 &&
+                           rd32(p+4)==0xf90003f3 && rd32(p+8)==0xd10183a0 &&
+                           rd32(p+20)==0x52806900;
+            int old_layout=(beta_layout || final_layout) && rd32(p-4)==0xf90003f3;
+            if (!old_layout && !layout_145) continue;
+            /* Offsets here are relative to a discovered, guarded instruction
+             * sequence. The MG/allocator calls shift by one instruction in 14.5.
+             */
+            size_t mg=layout_145?12:8,alloc=mg+12;
+            if (
                 (w!=0xa900ffe8 && (w&0xfc000000)!=0x14000000) ||
-                (rd32(p+8)&0xfc000000)!=0x94000000 || (rd32(p+12)&0xff00001f)!=0x34000000 ||
-                rd32(p+28)!=0x52800121 || (rd32(p+20)&0xfc000000)!=0x94000000 ||
-                rd32(p+24)!=0xaa0003f3) continue;
+                (rd32(p+mg)&0xfc000000)!=0x94000000 || (rd32(p+mg+4)&0xff00001f)!=0x34000000 ||
+                rd32(p+mg+20)!=0x52800121 || (rd32(p+alloc)&0xfc000000)!=0x94000000 ||
+                rd32(p+alloc+4)!=0xaa0003f3 || (rd32(p+mg+24)&0xfc000000)!=0x94000000) continue;
             uint64_t pc=text_vm+p-text_off;
-            if (!imported(branch_target(rd32(p+8),pc+8),"_MGIsDeviceOneOfType")) fail("device-list call is not the expected MobileGestalt import");
-            if (!imported(branch_target(rd32(p+20),pc+20),"__Znwm")) fail("allocation call is not operator new");
+            if (!imported(branch_target(rd32(p+mg),pc+mg),"_MGIsDeviceOneOfType")) fail("device-list call is not the expected MobileGestalt import");
+            if (!imported(branch_target(rd32(p+alloc),pc+alloc),"__Znwm")) fail("allocation call is not operator new");
             site=p;matches++;
         }
     }
